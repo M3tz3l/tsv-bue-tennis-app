@@ -432,23 +432,36 @@ pub async fn send_bulk_mail(
         })));
     }
 
-    // Fetch recipients
-    let recipients = match recipient_filter {
+    // Fetch recipients, bounded: under Teable rate limiting the paginated
+    // fetch can stall for minutes inside its retry loops, freezing the
+    // composer on "Jetzt senden". Fail fast with a retry hint instead.
+    const RECIPIENT_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+    let fetch = match recipient_filter {
         RecipientFilter::Orga => {
             teable::get_all_active_members(&state.teable_config, &state.http_client, Some("orga"))
-                .await
-                .map_err(|e| {
-                    error!("Send bulk mail: failed to fetch orga members: {}", e);
-                    teable::status_for_error(&e)
-                })?
         }
         RecipientFilter::All | RecipientFilter::Active => {
             teable::get_all_active_members(&state.teable_config, &state.http_client, None)
-                .await
-                .map_err(|e| {
-                    error!("Send bulk mail: failed to fetch all members: {}", e);
-                    teable::status_for_error(&e)
-                })?
+        }
+    };
+    let recipients = match tokio::time::timeout(RECIPIENT_FETCH_TIMEOUT, fetch).await {
+        Ok(Ok(recipients)) => recipients,
+        Ok(Err(e)) => {
+            error!(
+                "Send bulk mail: failed to fetch members for {:?}: {}",
+                recipient_filter, e
+            );
+            return Err(teable::status_for_error(&e));
+        }
+        Err(_) => {
+            warn!(
+                "Send bulk mail: recipient fetch for {:?} timed out after {:?}",
+                recipient_filter, RECIPIENT_FETCH_TIMEOUT
+            );
+            return Ok(Json(serde_json::json!({
+                "success": false,
+                "message": "Die Empfängerliste konnte nicht rechtzeitig geladen werden (Teable derzeit überlastet). Bitte versuchen Sie es gleich erneut."
+            })));
         }
     };
 
