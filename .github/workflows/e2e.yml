@@ -56,8 +56,10 @@ jobs:
       FRONTEND_URL: http://localhost:5173
       BACKEND_URL: http://localhost:5000
       BASE_URL: http://localhost:5173
-      # PR: 20 users, Nightly: 110 users
-      E2E_USER_COUNT: ${{ github.event_name == 'schedule' && '110' || inputs.user_count || '20' }}
+      # PR: 20 users, Nightly: 30 users. Nightly at 110 users exhausted the
+      # shared Teable instance's rate limit by the bulk-mail test, which then
+      # stalled in 429 retry loops and failed every night (since 2026-11-16).
+      E2E_USER_COUNT: ${{ github.event_name == 'schedule' && '30' || inputs.user_count || '20' }}
       E2E_ORGA_COUNT: '5'
 
     steps:
