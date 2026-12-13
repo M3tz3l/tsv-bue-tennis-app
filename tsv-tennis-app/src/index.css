@@ -11,6 +11,7 @@
   --radius-3xl: 0px;
   --radius-4xl: 0px;
   /* --radius-full intentionally left for avatars/pills */
+  /* rounded-* utilities are intentionally square; only rounded-full keeps curvature */
 }
 
 @font-face {

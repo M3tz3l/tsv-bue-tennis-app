@@ -73,7 +73,7 @@ const Dashboard = () => {
                             {getApiErrorMessage(error, 'Fehler beim Laden der Dashboard-Daten')}
                         </p>
                         <p className="text-sm text-[var(--error)] mt-2">
-                            Bitte überprüfen Sie Ihre Konfiguration.
+                            Bitte versuchen Sie es später erneut.
                         </p>
                     </div>
                 </div>
@@ -113,24 +113,13 @@ const Dashboard = () => {
             );
         }
 
-        // Get field names from the first data entry, excluding system fields
-        const sampleRow = data[0] as WorkHourEntry;
-
-        const FIELD_LABELS: Record<string, string> = {
-            Datum: 'Datum',
-            Tätigkeit: 'Tätigkeit',
-            Stunden: 'Stunden',
-        };
-
-        const fieldNames = Object.keys(sampleRow).filter(key =>
-            key !== 'order' &&
-            !key.startsWith('_') &&
-            key !== 'User' &&
-            key !== 'Mitglied' &&
-            key !== 'Vorname' &&
-            key !== 'Nachname' &&
-            key.toLowerCase() !== 'id'
-        ) as Array<keyof WorkHourEntry>;
+        // Explicit columns: deriving headers from row keys would let a renamed
+        // Teable field silently corrupt the table.
+        const columns: Array<{ key: keyof WorkHourEntry; label: string }> = [
+            { key: 'Datum', label: 'Datum' },
+            { key: 'Tätigkeit', label: 'Tätigkeit' },
+            { key: 'Stunden', label: 'Stunden' },
+        ];
 
         return (
             <div className="bg-white rounded-xl overflow-hidden border border-[var(--hairline)]">
@@ -190,12 +179,12 @@ const Dashboard = () => {
                     <table className="min-w-full divide-y divide-[var(--hairline)]">
                         <thead className="bg-[var(--canvas-soft)]">
                             <tr>
-                                {fieldNames.map((field) => (
+                                {columns.map(({ key, label }) => (
                                     <th
-                                        key={field}
+                                        key={String(key)}
                                         className="px-3 lg:px-6 py-3 text-left text-xs font-medium text-[var(--muted)] uppercase tracking-wider whitespace-nowrap"
                                     >
-                                        {FIELD_LABELS[String(field)] ?? String(field).replace(/_/g, ' ')}
+                                        {label}
                                     </th>
                                 ))}
                                 {isYearEditable && (
@@ -208,8 +197,8 @@ const Dashboard = () => {
                         <tbody className="bg-white divide-y divide-[var(--hairline)]">
                             {data.map((row: WorkHourEntry) => (
                                 <tr key={row.id} className="hover:bg-[var(--canvas-soft)]">
-                                    {fieldNames.map((field) => {
-                                        const fieldKey = String(field);
+                                    {columns.map(({ key }) => {
+                                        const fieldKey = String(key);
                                         const value = (row as Record<string, unknown>)[fieldKey];
                                         return (
                                             <td key={fieldKey} className="px-3 lg:px-6 py-4 text-sm text-[var(--ink)]">

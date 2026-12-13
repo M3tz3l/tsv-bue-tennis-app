@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 test.describe('Password Reset Edge Cases', () => {
   test('mismatched passwords show an error and stay on the page', async ({ page }) => {
-    await page.goto('/resetPassword?token=dummy');
+    await page.goto('/reset-password?token=dummy');
     const resetUrl = page.url();
     await expect(page.locator('text=Passwort zurücksetzen')).toBeVisible({ timeout: 10_000 });
 
@@ -19,7 +19,7 @@ test.describe('Password Reset Edge Cases', () => {
   });
 
   test('invalid reset token shows an error', async ({ page }) => {
-    await page.goto('/resetPassword?token=invalid-token');
+    await page.goto('/reset-password?token=invalid-token');
     const resetUrl = page.url();
     await expect(page.locator('text=Passwort zurücksetzen')).toBeVisible({ timeout: 10_000 });
 
@@ -32,7 +32,7 @@ test.describe('Password Reset Edge Cases', () => {
   });
 
   test('back to login link returns to the login page', async ({ page }) => {
-    await page.goto('/resetPassword');
+    await page.goto('/reset-password');
     await expect(page.locator('text=Passwort zurücksetzen')).toBeVisible({ timeout: 10_000 });
 
     await page.locator('text=← Zurück zur Anmeldung').click();
