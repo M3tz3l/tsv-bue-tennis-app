@@ -19,7 +19,7 @@ const AuthPageLayout = ({ title, description, children }: AuthPageLayoutProps) =
               className="h-16 w-auto"
             />
           </div>
-          <h2 className="mt-2 text-center text-2xl font-extrabold tracking-tight text-[var(--ink)]">{title}</h2>
+          <h1 className="mt-2 text-center text-2xl font-extrabold tracking-tight text-[var(--ink)]">{title}</h1>
           {description && <p className="mt-2 text-center text-sm text-[var(--body)]">{description}</p>}
         </div>
         {children}

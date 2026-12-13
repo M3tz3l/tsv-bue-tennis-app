@@ -869,7 +869,7 @@ impl EmailService {
     ) -> Result<(), anyhow::Error> {
         let config = Config::from_env()?;
         let reset_url = format!(
-            "{}/resetPassword?token={}",
+            "{}/reset-password?token={}",
             config.frontend_url, reset_token
         );
 

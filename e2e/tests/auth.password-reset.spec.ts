@@ -12,7 +12,7 @@ test.describe('Password Reset', () => {
     expect(user).toBeTruthy();
 
     // Navigate directly to forgot password page
-    await page.goto('/forgotPassword');
+    await page.goto('/forgot-password');
     await page.waitForLoadState('networkidle');
 
     // Fill email
@@ -41,7 +41,7 @@ test.describe('Password Reset', () => {
     const existingMessages = await getAllMessages();
 
     // Request password reset
-    await page.goto('/forgotPassword');
+    await page.goto('/forgot-password');
     await page.waitForLoadState('networkidle');
     await page.fill('input[type="email"]', user!.email);
     await page.click('button:has-text("Reset-Link senden")');
@@ -70,7 +70,7 @@ test.describe('Password Reset', () => {
     const fullMessage = await getMessageById(latestEmail.id);
     expect(fullMessage).toBeTruthy();
     const body = fullMessage!.text || fullMessage!.html || '';
-    const linkMatch = body.match(/https?:\/\/[^\s]+resetPassword[^\s]*/);
+    const linkMatch = body.match(/https?:\/\/[^\s]+reset-password[^\s]*/);
     expect(linkMatch).toBeTruthy();
 
     // Navigate to reset link
@@ -131,7 +131,7 @@ test.describe('Password Reset', () => {
     const fullRestore = await getMessageById(restoreEmail!.id);
     expect(fullRestore).toBeTruthy();
     const restoreBody = fullRestore!.text || fullRestore!.html || '';
-    const restoreMatch = restoreBody.match(/https?:\/\/[^\s]+resetPassword[^\s]*/);
+    const restoreMatch = restoreBody.match(/https?:\/\/[^\s]+reset-password[^\s]*/);
     expect(restoreMatch).toBeTruthy();
     const tokenMatch = restoreMatch![0].match(/token=([^&]+)/);
     expect(tokenMatch).toBeTruthy();

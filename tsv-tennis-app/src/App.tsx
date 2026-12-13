@@ -56,9 +56,9 @@ const App = () => {
                                     <Route path="/"
                                         element={<HomeRedirect />} />
                                     <Route path="/login" element={<Login />} />
-                                    <Route path="/forgotPassword"
+                                    <Route path="/forgot-password"
                                         element={<ForgotPassword />} />
-                                    <Route path="/resetPassword"
+                                    <Route path="/reset-password"
                                         element={<ResetPassword />} />
                                     <Route path="/dashboard"
                                         element={
