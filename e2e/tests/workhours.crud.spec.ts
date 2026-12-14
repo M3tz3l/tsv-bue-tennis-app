@@ -2,13 +2,17 @@ import { test, expect, type Page } from '@playwright/test';
 import { getFixtures, getTestUser, loginViaBrowser } from '../helpers/auth-helper';
 import { createWorkHourViaApi, deleteAllWorkHoursFor } from '../helpers/work-hours-helper';
 
-function toLocalDateInput(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+function berlinDateInput(offsetHours: number): string {
+  // The app validates dates in club time (Europe/Berlin), which around
+  // midnight is a calendar day ahead of the CI runner's UTC: a UTC-based
+  // "tomorrow" is then club-today and no longer counts as a future date.
+  return new Date(Date.now() + offsetHours * 60 * 60 * 1000).toLocaleDateString('en-CA', {
+    timeZone: 'Europe/Berlin',
+  });
 }
 
-const today = toLocalDateInput(new Date());
-const tomorrow = toLocalDateInput(new Date(Date.now() + 24 * 60 * 60 * 1000));
+const today = berlinDateInput(0);
+const tomorrow = berlinDateInput(24);
 
 async function openAddModal(page: Page) {
   // Empty state: "Arbeitsstunden eintragen"; table header: "Eintragen"
