@@ -489,21 +489,15 @@ impl EventRepository {
     }
 
     pub async fn delete_signup(&self, event_id: i64, member_id: &str) -> EventResult<()> {
-        let event =
-            sqlx::query("SELECT event_date, status, signup_deadline FROM events WHERE id=?")
-                .bind(event_id)
-                .fetch_optional(&self.pool)
-                .await?
-                .ok_or(EventError::NotFound)?;
+        let event = sqlx::query("SELECT status, signup_deadline FROM events WHERE id=?")
+            .bind(event_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(EventError::NotFound)?;
         if event.get::<String, _>("status") != "published" {
             return Err(EventError::Validation(
                 "draft events cannot receive signups".into(),
             ));
-        }
-        // A signup is part of the event's history once it has taken place, so
-        // it can no longer be removed retroactively (matching create/update).
-        if event_date_has_passed(&event.get::<String, _>("event_date")) {
-            return Err(EventError::Conflict("event has already taken place".into()));
         }
         if event
             .get::<Option<String>, _>("signup_deadline")
@@ -511,15 +505,35 @@ impl EventRepository {
         {
             return Err(EventError::Conflict("signup deadline has passed".into()));
         }
-        let result = sqlx::query("DELETE FROM event_signups WHERE event_id=? AND member_id=?")
-            .bind(event_id)
-            .bind(member_id)
-            .execute(&self.pool)
-            .await?;
+        // The date guard runs inside the DELETE (matching create/update) so a
+        // concurrent event update cannot remove signup history for an event
+        // that has already taken place.
+        let result = sqlx::query(
+            "DELETE FROM event_signups WHERE event_id=? AND member_id=? \
+             AND (SELECT event_date FROM events WHERE id=?) >= ?",
+        )
+        .bind(event_id)
+        .bind(member_id)
+        .bind(event_id)
+        .bind(berlin_today().to_string())
+        .execute(&self.pool)
+        .await?;
         if result.rows_affected() == 0 {
-            return Err(EventError::NotFound);
+            return Err(self.classify_failed_signup_delete(event_id).await);
         }
         Ok(())
+    }
+
+    /// Distinguishes a DELETE that missed because the event has already taken
+    /// place from one that missed because the signup does not exist.
+    async fn classify_failed_signup_delete(&self, event_id: i64) -> EventError {
+        match self.get_summary(event_id).await {
+            Ok(summary) if event_date_has_passed(&summary.event_date) => {
+                EventError::Conflict("event has already taken place".into())
+            }
+            Ok(_) => EventError::NotFound,
+            Err(error) => error,
+        }
     }
 
     pub async fn list_signups(&self, event_id: i64) -> EventResult<SignupSummary> {

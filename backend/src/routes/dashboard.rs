@@ -124,44 +124,54 @@ pub async fn dashboard(
             // Calculate work hours for all family members. Fetches run in
             // parallel (Teable is rate-limited, so N sequential calls made the
             // dashboard the slowest page in the app) and a failed fetch fails
-            // the request instead of silently showing zero hours.
+            // the request instead of silently showing zero hours. JoinSet
+            // yields results in completion order, so each task carries its
+            // member's index and files the result into the right slot.
             let mut fetches = tokio::task::JoinSet::new();
-            for member in &family_members {
+            for (index, member) in family_members.iter().enumerate() {
                 let teable_config = state.teable_config.clone();
                 let http_client = state.http_client.clone();
                 let member_id = member.id.clone();
                 fetches.spawn(async move {
-                    teable::get_work_hours_for_member_by_year(
+                    let response = teable::get_work_hours_for_member_by_year(
                         &teable_config,
                         &http_client,
                         &member_id,
                         year_int,
                     )
-                    .await
+                    .await;
+                    (index, response)
                 });
+            }
+
+            let mut fetched: Vec<Option<crate::models::TeableResponse<crate::models::WorkHour>>> =
+                (0..family_members.len()).map(|_| None).collect();
+            while let Some(joined) = fetches.join_next().await {
+                match joined {
+                    Ok((index, Ok(response))) => fetched[index] = Some(response),
+                    Ok((index, Err(e))) => {
+                        error!(
+                            "Dashboard: Failed to get work hours for family member {}: {}",
+                            family_members[index].id, e
+                        );
+                        return Err(teable::status_for_error(&e));
+                    }
+                    // The fetch task itself panicked or was cancelled.
+                    Err(error) => {
+                        error!("Dashboard: family member work hour fetch failed: {}", error);
+                        return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                    }
+                }
             }
 
             let mut member_contributions = Vec::new();
             let mut family_total_hours = 0.0;
             let mut family_required_total = 0.0;
 
-            for member in &family_members {
-                let member_work_hours_raw = match fetches.join_next().await {
-                    Some(Ok(Ok(response))) => response.results,
-                    Some(Ok(Err(e))) => {
-                        error!(
-                            "Dashboard: Failed to get work hours for family member {}: {}",
-                            member.id, e
-                        );
-                        return Err(teable::status_for_error(&e));
-                    }
-                    // The fetch task itself panicked or was cancelled.
-                    Some(Err(error)) => {
-                        error!("Dashboard: family member work hour fetch failed: {}", error);
-                        return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-                    }
-                    None => unreachable!("one fetch task per family member"),
-                };
+            for (member, member_work_hours_raw) in family_members.iter().zip(fetched) {
+                let member_work_hours_raw = member_work_hours_raw
+                    .expect("every family member has a completed fetch")
+                    .results;
                 let member_work_hours = convert_work_hours_to_entries(
                     &member_work_hours_raw,
                     &format!("Family member {}", member.name()),
