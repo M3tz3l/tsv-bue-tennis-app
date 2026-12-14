@@ -489,15 +489,21 @@ impl EventRepository {
     }
 
     pub async fn delete_signup(&self, event_id: i64, member_id: &str) -> EventResult<()> {
-        let event = sqlx::query("SELECT status, signup_deadline FROM events WHERE id=?")
-            .bind(event_id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(EventError::NotFound)?;
+        let event =
+            sqlx::query("SELECT event_date, status, signup_deadline FROM events WHERE id=?")
+                .bind(event_id)
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or(EventError::NotFound)?;
         if event.get::<String, _>("status") != "published" {
             return Err(EventError::Validation(
                 "draft events cannot receive signups".into(),
             ));
+        }
+        // A signup is part of the event's history once it has taken place, so
+        // it can no longer be removed retroactively (matching create/update).
+        if event_date_has_passed(&event.get::<String, _>("event_date")) {
+            return Err(EventError::Conflict("event has already taken place".into()));
         }
         if event
             .get::<Option<String>, _>("signup_deadline")

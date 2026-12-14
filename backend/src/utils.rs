@@ -1,8 +1,6 @@
-//! Shared utilities: auth extraction, work hour conversion, age eligibility.
+//! Shared utilities: work hour conversion and age eligibility.
 
-use crate::auth;
 use crate::models::{Member, WorkHour, WorkHourEntry};
-use axum::http::{HeaderMap, StatusCode};
 use chrono::{Datelike, NaiveDate};
 use tracing::{debug, warn};
 
@@ -65,50 +63,6 @@ pub fn log_work_entries(entries: &[WorkHourEntry], prefix: &str) {
 /// else before it is interpolated into an API path.
 pub fn is_valid_record_id(id: &str) -> bool {
     id.len() > 3 && id.starts_with("rec") && id.chars().all(|c| c.is_ascii_alphanumeric())
-}
-
-/// Extracts and verifies user ID from Authorization header
-pub fn extract_user_id_from_headers(
-    secret: &str,
-    headers: &HeaderMap,
-) -> Result<String, StatusCode> {
-    let claims = extract_auth_claims_from_headers(secret, headers)?;
-
-    // Reject legacy numeric user IDs; Teable record IDs start with "rec"
-    let is_legacy_numeric = claims.sub.chars().all(|c| c.is_ascii_digit());
-    if is_legacy_numeric {
-        warn!("Auth: Old token format detected (numeric user ID), rejecting");
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-
-    Ok(claims.sub)
-}
-
-/// Extracts and verifies full auth claims from Authorization header
-pub fn extract_auth_claims_from_headers(
-    secret: &str,
-    headers: &HeaderMap,
-) -> Result<auth::AuthClaims, StatusCode> {
-    let auth_header = headers
-        .get("authorization")
-        .ok_or(StatusCode::UNAUTHORIZED)?
-        .to_str()
-        .map_err(|_| StatusCode::UNAUTHORIZED)?
-        .strip_prefix("Bearer ")
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-
-    debug!("Auth: Verifying token");
-
-    match auth::verify_token(secret, auth_header) {
-        Ok(claims) => {
-            debug!("Auth: Token valid, user ID: {}", claims.sub);
-            Ok(claims)
-        }
-        Err(e) => {
-            warn!("Auth: Token verification failed: {:?}", e);
-            Err(StatusCode::UNAUTHORIZED)
-        }
-    }
 }
 
 /// Checks if a member is eligible for work hours based on age restrictions

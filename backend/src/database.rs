@@ -7,6 +7,15 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePool},
     Row,
 };
+use std::sync::LazyLock;
+
+/// bcrypt hash of a fixed dummy password. Verifying against it for unknown
+/// emails keeps login timing constant so responses cannot be used to
+/// enumerate which emails are registered.
+static DUMMY_PASSWORD_HASH: LazyLock<String> = LazyLock::new(|| {
+    hash("tsv-tennis-timing-guard", DEFAULT_COST)
+        .expect("dummy bcrypt hash generation should not fail")
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthUser {
@@ -214,17 +223,16 @@ impl Database {
         email: &str,
         password: &str,
     ) -> Result<Option<AuthUser>, sqlx::Error> {
-        if let Some(user) = self.get_user_by_email(email).await? {
-            if verify(password, &user.password_hash)
-                .map_err(|e| sqlx::Error::Configuration(Box::new(e)))?
-            {
-                Ok(Some(user))
-            } else {
-                Ok(None)
-            }
-        } else {
-            Ok(None)
-        }
+        let user = self.get_user_by_email(email).await?;
+        // An unknown email still pays the bcrypt cost (see DUMMY_PASSWORD_HASH)
+        // so a missing account is not distinguishable by response time.
+        let password_hash = user
+            .as_ref()
+            .map(|u| u.password_hash.clone())
+            .unwrap_or_else(|| DUMMY_PASSWORD_HASH.clone());
+        let password_matches = verify(password, &password_hash)
+            .map_err(|e| sqlx::Error::Configuration(Box::new(e)))?;
+        Ok(user.filter(|_| password_matches))
     }
 
     pub async fn update_password(

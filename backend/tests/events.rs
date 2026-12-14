@@ -773,6 +773,12 @@ async fn signups_are_rejected_for_past_events() {
             .await,
         Err(EventError::Conflict(message)) if message.contains("already taken place")
     ));
+
+    // And it cannot be deleted after the fact either.
+    assert!(matches!(
+        repository.delete_signup(future.id, "member-1").await,
+        Err(EventError::Conflict(message)) if message.contains("already taken place")
+    ));
 }
 
 #[tokio::test]

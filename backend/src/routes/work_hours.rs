@@ -1,8 +1,7 @@
 //! Work hour CRUD routes with date validation and ownership checks.
 
 use axum::{
-    extract::{Json, Path, State},
-    http::HeaderMap,
+    extract::{Extension, Json, Path, State},
     response::IntoResponse,
     routing::{delete, get, post, put},
     Router,
@@ -13,10 +12,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use tracing::{debug, error, info, warn};
 
+use crate::auth::AuthClaims;
 use crate::models::CreateWorkHourRequest;
 use crate::state::AppState;
 use crate::teable;
-use crate::utils::extract_user_id_from_headers;
 
 const MIN_WORK_HOURS: f64 = 0.25;
 const MAX_WORK_HOURS: f64 = 24.0;
@@ -269,10 +268,10 @@ async fn verify_work_hour_ownership(
 
 pub async fn get_work_hour_by_id(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Path(work_hour_id): Path<String>,
-    headers: HeaderMap,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
-    let user_id = extract_user_id_from_headers(&state.jwt_secret, &headers)?;
+    let user_id = claims.sub.clone();
 
     debug!(
         "Get Work Hour: Looking for work hour ID {} for user {}",
@@ -330,16 +329,10 @@ pub async fn get_work_hour_by_id(
 
 pub async fn create_work_hour(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    claims: Extension<AuthClaims>,
     payload: Result<Json<CreateWorkHourRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
-    let user_id = match extract_user_id_from_headers(&state.jwt_secret, &headers) {
-        Ok(id) => id,
-        Err(e) => {
-            warn!("Create Work Hour: authentication failed");
-            return Err(e);
-        }
-    };
+    let user_id = claims.sub.clone();
 
     let payload = match payload {
         Ok(Json(data)) => {
@@ -467,17 +460,11 @@ pub async fn create_work_hour(
 
 pub async fn update_work_hour(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Path(work_hour_id): Path<String>,
-    headers: HeaderMap,
     payload: Result<Json<CreateWorkHourRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
-    let user_id = match extract_user_id_from_headers(&state.jwt_secret, &headers) {
-        Ok(id) => id,
-        Err(e) => {
-            warn!("Update Work Hour: authentication failed");
-            return Err(e);
-        }
-    };
+    let user_id = claims.sub.clone();
 
     let payload = match payload {
         Ok(Json(data)) => {
@@ -620,10 +607,10 @@ pub async fn update_work_hour(
 
 pub async fn delete_work_hour(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    claims: Extension<AuthClaims>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
-    let user_id = extract_user_id_from_headers(&state.jwt_secret, &headers)?;
+    let user_id = claims.sub.clone();
 
     let existing = match verify_work_hour_ownership(&state, &id, &user_id, "delete").await {
         Ok(wh) => wh,
