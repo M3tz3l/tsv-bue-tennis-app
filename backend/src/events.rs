@@ -73,7 +73,7 @@ impl EventRepository {
     }
 
     pub async fn create_event(&self, payload: CreateEventRequest) -> EventResult<EventSummary> {
-        validate_event(
+        let event_date = validate_event(
             &payload.title,
             &payload.event_date,
             payload.start_time.as_deref(),
@@ -81,14 +81,14 @@ impl EventRepository {
             payload.capacity,
             true,
         )?;
-        validate_deadline(payload.signup_deadline.as_deref(), &payload.event_date)?;
+        validate_deadline(payload.signup_deadline.as_deref(), &event_date.to_string())?;
         let description = clean(payload.description);
         let location = clean(payload.location);
         validate_text("description", description.as_deref(), MAX_DESCRIPTION_CHARS)?;
         validate_text("location", location.as_deref(), MAX_LOCATION_CHARS)?;
         let result = sqlx::query("INSERT INTO events (type,title,description,event_date,start_time,end_time,location,signup_deadline,capacity,allow_salad,allow_cake,allow_signups,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
             .bind(event_type(&payload.event_type)).bind(payload.title.trim()).bind(description)
-            .bind(payload.event_date).bind(clean(payload.start_time)).bind(clean(payload.end_time)).bind(location)
+            .bind(event_date.to_string()).bind(clean(payload.start_time)).bind(clean(payload.end_time)).bind(location)
             .bind(clean(payload.signup_deadline)).bind(payload.capacity).bind(payload.allow_salad).bind(payload.allow_cake).bind(payload.allow_signups)
             .bind(status(&payload.status)).execute(&self.pool).await?;
         self.get_summary(result.last_insert_rowid()).await
@@ -317,7 +317,7 @@ impl EventRepository {
                 .clear_fields
                 .iter()
                 .any(|field| field == "start_time" || field == "end_time");
-        validate_event(
+        let event_date = validate_event(
             &title,
             &date,
             start.as_deref(),
@@ -331,7 +331,7 @@ impl EventRepository {
             payload.signup_deadline.clone(),
             current.signup_deadline.clone(),
         );
-        validate_deadline(deadline.as_deref(), &date)?;
+        validate_deadline(deadline.as_deref(), &event_date.to_string())?;
         let unpublishing =
             current.status == EventStatus::Published && payload.status == Some(EventStatus::Draft);
         let new_status = payload.status.unwrap_or(current.status);
@@ -377,7 +377,7 @@ impl EventRepository {
             .bind(event_type(&new_type))
             .bind(title.trim())
             .bind(description)
-            .bind(date)
+            .bind(event_date.to_string())
             .bind(clean(start))
             .bind(clean(end))
             .bind(location)
@@ -634,6 +634,11 @@ fn event_date_has_passed(event_date: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Validates an event's core fields and returns the parsed date. The returned
+/// value is the canonical `%Y-%m-%d` form of the input (chrono parses
+/// unpadded dates like `2026-12-2`), so callers store it instead of the raw
+/// string — SQL guards compare `event_date` as text and unpadded values
+/// would sort wrongly.
 fn validate_event(
     title: &str,
     date: &str,
@@ -641,7 +646,7 @@ fn validate_event(
     end: Option<&str>,
     capacity: Option<i32>,
     enforce_end_requires_start: bool,
-) -> EventResult<()> {
+) -> EventResult<chrono::NaiveDate> {
     if title.trim().is_empty() {
         return Err(EventError::Validation("title is required".into()));
     }
@@ -650,11 +655,8 @@ fn validate_event(
             "title must be at most {MAX_TITLE_CHARS} characters"
         )));
     }
-    if chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
-        return Err(EventError::Validation(
-            "event date must be YYYY-MM-DD".into(),
-        ));
-    }
+    let event_date = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .map_err(|_| EventError::Validation("event date must be YYYY-MM-DD".into()))?;
     let parsed_start = start.and_then(parse_time);
     let parsed_end = end.and_then(parse_time);
     if start.is_some() && parsed_start.is_none() || end.is_some() && parsed_end.is_none() {
@@ -677,7 +679,7 @@ fn validate_event(
             "capacity must be between 1 and {MAX_EVENT_CAPACITY}"
         )));
     }
-    Ok(())
+    Ok(event_date)
 }
 
 fn validate_signup(payload: &SignupRequest) -> EventResult<()> {

@@ -165,6 +165,27 @@ impl Database {
                 .await?;
         }
 
+        // Normalize legacy unpadded event dates ("2026-12-2") to canonical
+        // %Y-%m-%d. Signup guards compare event_date as text, so an unpadded
+        // value would sort wrongly and bypass the past-event rules. Rows that
+        // do not parse are left untouched for the lenient Rust-side checks.
+        let rows = sqlx::query("SELECT id, event_date FROM events")
+            .fetch_all(pool)
+            .await?;
+        for row in rows {
+            let stored: String = row.get("event_date");
+            if let Ok(parsed) = chrono::NaiveDate::parse_from_str(stored.trim(), "%Y-%m-%d") {
+                let canonical = parsed.to_string();
+                if canonical != stored {
+                    sqlx::query("UPDATE events SET event_date = ? WHERE id = ?")
+                        .bind(&canonical)
+                        .bind(row.get::<i64, _>("id"))
+                        .execute(pool)
+                        .await?;
+                }
+            }
+        }
+
         // Every pooled connection is created from the same SqliteConnectOptions
         // with foreign_keys(true), so a single probe confirms the setting.
         let enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
