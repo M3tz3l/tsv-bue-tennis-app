@@ -53,6 +53,16 @@ impl Config {
     }
 }
 
+/// Optional IMAP settings for saving a copy of sent bulk mail.
+#[derive(Clone, Debug)]
+pub struct ImapConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub password: String,
+    pub sent_folder: String,
+}
+
 /// Email configuration structure
 pub struct EmailConfig {
     pub host: String,
@@ -63,6 +73,7 @@ pub struct EmailConfig {
     pub helo_domain: String,
     pub use_implicit_tls: bool,
     pub accept_invalid_certs: bool,
+    pub imap_sent: Option<ImapConfig>,
 }
 
 impl EmailConfig {
@@ -81,6 +92,8 @@ impl EmailConfig {
             .unwrap_or(false);
 
         let host = env::var("EMAIL_HOST").context("EMAIL_HOST must be set")?;
+        let user = env::var("EMAIL_USER").context("EMAIL_USER must be set")?;
+        let password = env::var("EMAIL_PASSWORD").context("EMAIL_PASSWORD must be set")?;
 
         // Domain announced in the SMTP EHLO command. Defaults to the relay host so
         // receivers can reverse-confirm it; without this lettre falls back to the
@@ -91,15 +104,44 @@ impl EmailConfig {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| host.clone());
 
+        // Setting a folder enables the copy. The remaining values default to the
+        // SMTP settings so most deployments only need EMAIL_IMAP_SENT_FOLDER.
+        let imap_sent = env::var("EMAIL_IMAP_SENT_FOLDER")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .map(|sent_folder| ImapConfig {
+                host: env::var("EMAIL_IMAP_HOST")
+                    .ok()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| host.clone()),
+                port: env::var("EMAIL_IMAP_PORT")
+                    .ok()
+                    .and_then(|v| v.parse::<u16>().ok())
+                    .unwrap_or(993),
+                user: env::var("EMAIL_IMAP_USER")
+                    .ok()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| user.clone()),
+                password: env::var("EMAIL_IMAP_PASSWORD")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| password.clone()),
+                sent_folder,
+            });
+
         Ok(EmailConfig {
             host,
             port,
-            user: env::var("EMAIL_USER").context("EMAIL_USER must be set")?,
-            password: env::var("EMAIL_PASSWORD").context("EMAIL_PASSWORD must be set")?,
+            user,
+            password,
             from_email: env::var("EMAIL_FROM").context("EMAIL_FROM must be set")?,
             helo_domain,
             use_implicit_tls,
             accept_invalid_certs,
+            imap_sent,
         })
     }
 }
