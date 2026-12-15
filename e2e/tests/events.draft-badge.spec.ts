@@ -34,6 +34,7 @@ async function gotoEventsAndWaitForLoad(page: Page) {
     }
     await page.waitForTimeout(2_000);
   }
+  throw new Error('Events page did not finish loading after 5 attempts');
 }
 
 test.describe('Event draft badge', () => {
