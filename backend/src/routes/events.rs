@@ -1,17 +1,17 @@
 use axum::{
-    extract::{Json, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    extract::{Extension, Json, Path, Query, State},
+    http::StatusCode,
     response::IntoResponse,
     routing::{get, post},
     Router,
 };
 
 use crate::{
+    auth::AuthClaims,
     events::EventError,
     models::{CreateEventRequest, SignupRequest, UpdateEventRequest},
     state::AppState,
     teable,
-    utils::{extract_auth_claims_from_headers, extract_user_id_from_headers},
 };
 
 #[derive(Default, serde::Deserialize)]
@@ -88,10 +88,17 @@ fn has_orga_claim(claims: &crate::auth::AuthClaims) -> bool {
         .is_some_and(|role| role.trim().eq_ignore_ascii_case("orga"))
 }
 
+/// Live organizer-role check with the same short cache the mail routes use.
+/// Organizers get at most one Teable lookup per minute instead of one per
+/// request; a demoted organizer loses access within the 60s TTL.
 async fn member_has_live_orga_role(
     state: &AppState,
     member_id: &str,
 ) -> Result<bool, EventRouteError> {
+    if let Some(is_orga) = state.role_cache.get(member_id) {
+        return Ok(is_orga);
+    }
+
     let member = teable::get_member_by_id_with_projection(
         &state.teable_config,
         &state.http_client,
@@ -111,29 +118,27 @@ async fn member_has_live_orga_role(
         )
     })?;
 
-    Ok(member.is_some_and(|member| member.has_role("orga")))
+    let is_orga = member.is_some_and(|member| member.has_role("orga"));
+    state.role_cache.set(member_id, is_orga);
+    Ok(is_orga)
 }
 
-async fn require_orga(state: &AppState, headers: &HeaderMap) -> Result<String, EventRouteError> {
-    let claims =
-        extract_auth_claims_from_headers(&state.jwt_secret, headers).map_err(auth_error)?;
-    if !has_orga_claim(&claims) {
+async fn require_orga(state: &AppState, claims: &AuthClaims) -> Result<String, EventRouteError> {
+    if !has_orga_claim(claims) {
         return Err(auth_error(StatusCode::FORBIDDEN));
     }
     if !member_has_live_orga_role(state, &claims.sub).await? {
         tracing::warn!(member_id = %claims.sub, "Event access denied: orga role was revoked");
         return Err(auth_error(StatusCode::FORBIDDEN));
     }
-    Ok(claims.sub)
+    Ok(claims.sub.clone())
 }
 
 pub async fn list_events(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Query(query): Query<ListEventsQuery>,
-    headers: HeaderMap,
 ) -> Result<impl IntoResponse, EventRouteError> {
-    let claims =
-        extract_auth_claims_from_headers(&state.jwt_secret, &headers).map_err(auth_error)?;
     let is_orga = has_orga_claim(&claims) && member_has_live_orga_role(&state, &claims.sub).await?;
 
     // Past view: members see the last 30 days, organizers the last year.
@@ -156,13 +161,11 @@ pub async fn list_events(
 
 pub async fn get_event(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Path(id): Path<i64>,
-    headers: HeaderMap,
 ) -> Result<impl IntoResponse, EventRouteError> {
-    let claims =
-        extract_auth_claims_from_headers(&state.jwt_secret, &headers).map_err(auth_error)?;
     let is_orga = has_orga_claim(&claims) && member_has_live_orga_role(&state, &claims.sub).await?;
-    let member_id = claims.sub;
+    let member_id = claims.sub.clone();
     let repository = &state.event_repository;
     let event = if is_orga {
         repository.get_event(id, &member_id).await
@@ -174,10 +177,10 @@ pub async fn get_event(
 
 pub async fn create_event(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    claims: Extension<AuthClaims>,
     Json(payload): Json<CreateEventRequest>,
 ) -> Result<impl IntoResponse, EventRouteError> {
-    require_orga(&state, &headers).await?;
+    require_orga(&state, &claims).await?;
     Ok(Json(
         state
             .event_repository
@@ -189,11 +192,11 @@ pub async fn create_event(
 
 pub async fn update_event(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Path(id): Path<i64>,
-    headers: HeaderMap,
     Json(payload): Json<UpdateEventRequest>,
 ) -> Result<impl IntoResponse, EventRouteError> {
-    require_orga(&state, &headers).await?;
+    require_orga(&state, &claims).await?;
     Ok(Json(
         state
             .event_repository
@@ -205,10 +208,10 @@ pub async fn update_event(
 
 pub async fn delete_event(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Path(id): Path<i64>,
-    headers: HeaderMap,
 ) -> Result<impl IntoResponse, EventRouteError> {
-    require_orga(&state, &headers).await?;
+    require_orga(&state, &claims).await?;
     state
         .event_repository
         .delete_event(id)
@@ -219,12 +222,11 @@ pub async fn delete_event(
 
 pub async fn create_signup(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Path(id): Path<i64>,
-    headers: HeaderMap,
     Json(payload): Json<SignupRequest>,
 ) -> Result<impl IntoResponse, EventRouteError> {
-    let member_id =
-        extract_user_id_from_headers(&state.jwt_secret, &headers).map_err(auth_error)?;
+    let member_id = claims.sub.clone();
     Ok(Json(
         state
             .event_repository
@@ -236,12 +238,11 @@ pub async fn create_signup(
 
 pub async fn update_signup(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Path(id): Path<i64>,
-    headers: HeaderMap,
     Json(payload): Json<SignupRequest>,
 ) -> Result<impl IntoResponse, EventRouteError> {
-    let member_id =
-        extract_user_id_from_headers(&state.jwt_secret, &headers).map_err(auth_error)?;
+    let member_id = claims.sub.clone();
     Ok(Json(
         state
             .event_repository
@@ -253,11 +254,10 @@ pub async fn update_signup(
 
 pub async fn delete_signup(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Path(id): Path<i64>,
-    headers: HeaderMap,
 ) -> Result<impl IntoResponse, EventRouteError> {
-    let member_id =
-        extract_user_id_from_headers(&state.jwt_secret, &headers).map_err(auth_error)?;
+    let member_id = claims.sub.clone();
     state
         .event_repository
         .delete_signup(id, &member_id)
@@ -268,10 +268,10 @@ pub async fn delete_signup(
 
 pub async fn list_signups(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Path(id): Path<i64>,
-    headers: HeaderMap,
 ) -> Result<impl IntoResponse, EventRouteError> {
-    require_orga(&state, &headers).await?;
+    require_orga(&state, &claims).await?;
     let mut summary = state
         .event_repository
         .list_signups(id)

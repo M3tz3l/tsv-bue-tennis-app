@@ -773,6 +773,12 @@ async fn signups_are_rejected_for_past_events() {
             .await,
         Err(EventError::Conflict(message)) if message.contains("already taken place")
     ));
+
+    // And it cannot be deleted after the fact either.
+    assert!(matches!(
+        repository.delete_signup(future.id, "member-1").await,
+        Err(EventError::Conflict(message)) if message.contains("already taken place")
+    ));
 }
 
 #[tokio::test]
@@ -822,6 +828,56 @@ async fn event_type_can_be_updated() {
         .await
         .unwrap();
     assert_eq!(updated.event_type, EventType::WorkDuty);
+}
+
+#[tokio::test]
+async fn event_dates_are_stored_canonically() {
+    let repository = repository().await;
+    let mut request = event_request();
+    request.event_date = "2026-12-2".into();
+    let event = repository.create_event(request).await.unwrap();
+    // The unpadded input is accepted (chrono parses it) but must be stored
+    // padded, because the signup guards compare event_date as text.
+    assert_eq!(event.event_date, "2026-12-02");
+
+    let updated = repository
+        .update_event(
+            event.id,
+            UpdateEventRequest {
+                event_date: Some("2027-3-5".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.event_date, "2027-03-05");
+}
+
+#[tokio::test]
+async fn startup_normalizes_legacy_unpadded_event_dates() {
+    let repository = repository().await;
+    sqlx::query(
+        "INSERT INTO events (type,title,event_date,allow_salad,allow_cake,allow_signups,status) \
+         VALUES ('event','Legacy','2000-01-2',1,1,1,'published')",
+    )
+    .execute(repository.pool())
+    .await
+    .unwrap();
+
+    // Re-running the table initialization migrates the legacy row.
+    let pool = repository.pool().clone();
+    EventRepository::new(pool).await.unwrap();
+
+    let legacy_id: i64 = sqlx::query_scalar("SELECT id FROM events WHERE title = 'Legacy'")
+        .fetch_one(repository.pool())
+        .await
+        .unwrap();
+    let stored: String = sqlx::query_scalar("SELECT event_date FROM events WHERE id = ?")
+        .bind(legacy_id)
+        .fetch_one(repository.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored, "2000-01-02");
 }
 
 #[tokio::test]

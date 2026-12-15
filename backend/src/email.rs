@@ -1,6 +1,6 @@
 //! Email service using SMTP for transactional and bulk mail delivery.
 
-use crate::config::{Config, EmailConfig};
+use crate::config::EmailConfig;
 use crate::models::MailJobStore;
 use lettre::{
     message::{
@@ -492,6 +492,7 @@ pub struct EmailService {
     from_email: String,
     disable_send: bool,
     accept_invalid_certs: bool,
+    frontend_url: String,
 }
 
 impl EmailService {
@@ -503,6 +504,11 @@ impl EmailService {
             .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
             .unwrap_or(false);
 
+        // Same source and default as Config::from_env, read once here so the
+        // reset-mail builder does not re-parse the whole environment per send.
+        let frontend_url =
+            std::env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:5173".to_string());
+
         Ok(EmailService {
             smtp_host: email_config.host,
             smtp_port: email_config.port,
@@ -513,6 +519,7 @@ impl EmailService {
             from_email: email_config.from_email,
             disable_send,
             accept_invalid_certs: email_config.accept_invalid_certs,
+            frontend_url,
         })
     }
 
@@ -867,11 +874,7 @@ impl EmailService {
         email: &str,
         reset_token: &str,
     ) -> Result<(), anyhow::Error> {
-        let config = Config::from_env()?;
-        let reset_url = format!(
-            "{}/reset-password?token={}",
-            config.frontend_url, reset_token
-        );
+        let reset_url = format!("{}/reset-password?token={}", self.frontend_url, reset_token);
 
         let html_content = format!(
             r#"

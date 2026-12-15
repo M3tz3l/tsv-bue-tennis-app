@@ -16,20 +16,33 @@ async function gotoEventsAndWaitForLoad(page: Page) {
     // A successful load renders at least one event card or the empty state.
     const loaded = page.getByText('Keine anstehenden Veranstaltungen');
     const error = page.getByText(LOAD_ERROR_TEXT);
-    await expect
+    // While the query layer retries through a 429 burst the page shows
+    // neither the error banner nor any content. Treat that like the error
+    // case — reload and retry — instead of failing the whole navigation.
+    const settled = await expect
       .poll(async () => (await error.isVisible().catch(() => false)) || (await loaded.isVisible().catch(() => false)) || (await page.locator('article').count()) > 0, {
         timeout: 10_000,
         intervals: [250, 500, 1000],
       })
-      .toBe(true);
-    if (!(await error.isVisible().catch(() => false))) {
+      .toBe(true)
+      .then(
+        () => true,
+        () => false,
+      );
+    if (settled && !(await error.isVisible().catch(() => false))) {
       return;
     }
-    await page.waitForTimeout(2_000);
+    if (attempt < 4) {
+      await page.waitForTimeout(2_000);
+    }
   }
+  throw new Error('Events page did not finish loading after 5 attempts');
 }
 
 test.describe('Event draft badge', () => {
+  // Five navigation attempts can take up to 60s on their own, plus login and
+  // event setup; the default 60s test timeout would cut the last attempt off.
+  test.describe.configure({ timeout: 90_000 });
   test.afterEach(async () => {
     await deleteAllE2EEvents();
   });

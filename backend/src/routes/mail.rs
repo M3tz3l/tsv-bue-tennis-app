@@ -1,20 +1,19 @@
 //! Bulk mail routes: test send, bulk dispatch, job status, recipient counts.
 
 use axum::{
-    extract::{Multipart, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    extract::{Extension, Multipart, Path, Query, State},
+    http::StatusCode,
     response::IntoResponse,
     routing::get,
     Json,
 };
 use tracing::{debug, error, info, warn};
 
-use crate::auth;
+use crate::auth::{self, AuthClaims};
 use crate::email::{self, auto_link_html, escape_html};
 use crate::models::{MailJob, MailJobStatus, Member, RecipientFilter};
 use crate::state::AppState;
 use crate::teable;
-use crate::utils::extract_auth_claims_from_headers;
 
 pub fn member_count_routes() -> axum::Router<AppState> {
     axum::Router::new()
@@ -266,10 +265,9 @@ fn default_true() -> bool {
 /// authenticated member's live profile.
 async fn preview_mail(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    claims: Extension<AuthClaims>,
     Json(payload): Json<MailPreviewRequest>,
 ) -> Result<Json<MailPreviewResponse>, StatusCode> {
-    let claims = extract_auth_claims_from_headers(&state.jwt_secret, &headers)?;
     let claims_orga = claims
         .role
         .as_deref()
@@ -323,10 +321,9 @@ fn build_signature(sender_first_name: &str) -> (String, String) {
 
 pub async fn send_test_mail(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    claims: Extension<AuthClaims>,
     multipart: Multipart,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
-    let claims = extract_auth_claims_from_headers(&state.jwt_secret, &headers)?;
     let user = require_orga_role(&state, &claims).await?;
     state.role_cache.set(&user.id, true);
 
@@ -396,10 +393,9 @@ pub async fn send_test_mail(
 
 pub async fn send_bulk_mail(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    claims: Extension<AuthClaims>,
     multipart: Multipart,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
-    let claims = extract_auth_claims_from_headers(&state.jwt_secret, &headers)?;
     let user = require_orga_role(&state, &claims).await?;
     state.role_cache.set(&user.id, true);
 
@@ -620,16 +616,9 @@ pub async fn send_bulk_mail(
 
 pub async fn get_mail_job_status(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Path(job_id): Path<String>,
-    headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let claims =
-        extract_auth_claims_from_headers(&state.jwt_secret, &headers).map_err(|status| {
-            (
-                status,
-                Json(serde_json::json!({ "success": false, "message": "Nicht autorisiert" })),
-            )
-        })?;
     let job = {
         let jobs = state.mail_jobs.read().await;
         jobs.get(&job_id).cloned().ok_or_else(job_not_found)?
@@ -674,10 +663,9 @@ pub struct MemberCountsQuery {
 
 pub async fn get_member_counts(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Query(query): Query<MemberCountsQuery>,
-    headers: HeaderMap,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
-    let claims = extract_auth_claims_from_headers(&state.jwt_secret, &headers)?;
     require_orga_role_cached(&state, &claims).await?;
 
     // Every cache refresh respects a short floor, so neither `?refresh=true` nor

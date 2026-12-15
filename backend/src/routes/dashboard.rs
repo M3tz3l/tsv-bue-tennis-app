@@ -1,29 +1,29 @@
 use axum::{
-    extract::{Path, State},
-    http::HeaderMap,
+    extract::{Extension, Path, State},
     response::IntoResponse,
     Json,
 };
 use tracing::{debug, error, warn};
 
+use crate::auth::AuthClaims;
 use crate::models::{
     DashboardResponse, FamilyData, FamilyMember, MemberContribution, PersonalData,
 };
 use crate::state::AppState;
 use crate::teable;
 use crate::utils::{
-    calculate_total_hours, convert_work_hours_to_entries, extract_user_id_from_headers,
-    get_member_work_hours_info, log_work_entries,
+    calculate_total_hours, convert_work_hours_to_entries, get_member_work_hours_info,
+    log_work_entries,
 };
 
 pub async fn dashboard(
     State(state): State<AppState>,
+    claims: Extension<AuthClaims>,
     Path(year): Path<String>,
-    headers: HeaderMap,
 ) -> Result<impl IntoResponse, axum::http::StatusCode> {
     debug!("Dashboard: Starting dashboard request for year: {}", year);
 
-    let user_id = extract_user_id_from_headers(&state.jwt_secret, &headers)?;
+    let user_id = claims.sub.clone();
 
     // Validate the year before any Teable lookup so a malformed path always
     // returns 400, even when the member lookup fails.
@@ -121,35 +121,57 @@ pub async fn dashboard(
                 family_members_response.results.iter().collect();
             debug!("Dashboard: Found {} family members", family_members.len());
 
-            // Calculate work hours for all family members
+            // Calculate work hours for all family members. Fetches run in
+            // parallel (Teable is rate-limited, so N sequential calls made the
+            // dashboard the slowest page in the app) and a failed fetch fails
+            // the request instead of silently showing zero hours. JoinSet
+            // yields results in completion order, so each task carries its
+            // member's index and files the result into the right slot.
+            let mut fetches = tokio::task::JoinSet::new();
+            for (index, member) in family_members.iter().enumerate() {
+                let teable_config = state.teable_config.clone();
+                let http_client = state.http_client.clone();
+                let member_id = member.id.clone();
+                fetches.spawn(async move {
+                    let response = teable::get_work_hours_for_member_by_year(
+                        &teable_config,
+                        &http_client,
+                        &member_id,
+                        year_int,
+                    )
+                    .await;
+                    (index, response)
+                });
+            }
+
+            let mut fetched: Vec<Option<crate::models::TeableResponse<crate::models::WorkHour>>> =
+                (0..family_members.len()).map(|_| None).collect();
+            while let Some(joined) = fetches.join_next().await {
+                match joined {
+                    Ok((index, Ok(response))) => fetched[index] = Some(response),
+                    Ok((index, Err(e))) => {
+                        error!(
+                            "Dashboard: Failed to get work hours for family member {}: {}",
+                            family_members[index].id, e
+                        );
+                        return Err(teable::status_for_error(&e));
+                    }
+                    // The fetch task itself panicked or was cancelled.
+                    Err(error) => {
+                        error!("Dashboard: family member work hour fetch failed: {}", error);
+                        return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                    }
+                }
+            }
+
             let mut member_contributions = Vec::new();
             let mut family_total_hours = 0.0;
             let mut family_required_total = 0.0;
 
-            for member in &family_members {
-                debug!(
-                    member_id = %member.id,
-                    family_id = ?member.family_id,
-                    "Dashboard: processing family member"
-                );
-                // Fetch work hours for this member and year
-                let member_work_hours_raw = match teable::get_work_hours_for_member_by_year(
-                    &state.teable_config,
-                    &state.http_client,
-                    &member.id,
-                    year_int,
-                )
-                .await
-                {
-                    Ok(resp) => resp.results,
-                    Err(e) => {
-                        error!(
-                            "Dashboard: Failed to get work hours for family member {}: {}",
-                            member.id, e
-                        );
-                        Vec::new()
-                    }
-                };
+            for (member, member_work_hours_raw) in family_members.iter().zip(fetched) {
+                let member_work_hours_raw = member_work_hours_raw
+                    .expect("every family member has a completed fetch")
+                    .results;
                 let member_work_hours = convert_work_hours_to_entries(
                     &member_work_hours_raw,
                     &format!("Family member {}", member.name()),

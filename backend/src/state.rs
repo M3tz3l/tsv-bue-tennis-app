@@ -253,9 +253,13 @@ pub async fn rewrite_429_to_json(req: axum::extract::Request, next: Next) -> Res
     response
 }
 
+/// Verifies the bearer token once and attaches the claims to the request, so
+/// handlers read them from the extensions instead of re-verifying the token.
+/// Legacy numeric user IDs (pre-Teable tokens) are rejected here for every
+/// protected route.
 pub async fn auth_middleware(
     State(state): State<AppState>,
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: Next,
 ) -> Response {
     let auth_header = request
@@ -264,13 +268,21 @@ pub async fn auth_middleware(
         .and_then(|header| header.to_str().ok())
         .and_then(|header| header.strip_prefix("Bearer "));
 
-    match auth_header {
+    let claims = match auth_header {
         Some(token) => match auth::verify_token(&state.jwt_secret, token) {
-            Ok(_) => next.run(request).await,
-            Err(_) => StatusCode::UNAUTHORIZED.into_response(),
+            Ok(claims) => claims,
+            Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
         },
-        None => StatusCode::UNAUTHORIZED.into_response(),
+        None => return StatusCode::UNAUTHORIZED.into_response(),
+    };
+
+    if claims.sub.chars().all(|c| c.is_ascii_digit()) {
+        tracing::warn!("Auth: Old token format detected (numeric user ID), rejecting");
+        return StatusCode::UNAUTHORIZED.into_response();
     }
+
+    request.extensions_mut().insert(claims);
+    next.run(request).await
 }
 
 // SPA fallback for React Router

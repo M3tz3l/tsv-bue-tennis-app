@@ -1,7 +1,7 @@
 use axum::{
     extract::{Json, State},
     handler::HandlerWithoutStateExt,
-    http::{HeaderMap, HeaderName, Method, StatusCode},
+    http::{HeaderName, Method, StatusCode},
     middleware,
     response::IntoResponse,
     routing::get,
@@ -474,10 +474,9 @@ fn normalize_origin(parsed: &url::Url) -> anyhow::Result<String> {
 
 async fn get_user(
     State(state): State<state::AppState>,
-    headers: HeaderMap,
+    claims: axum::extract::Extension<tsv_tennis_backend::auth::AuthClaims>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    let user_id =
-        tsv_tennis_backend::utils::extract_user_id_from_headers(&state.jwt_secret, &headers)?;
+    let user_id = claims.sub.clone();
 
     debug!("Get User: Looking for user with ID: {}", user_id);
 
