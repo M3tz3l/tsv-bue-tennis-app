@@ -1,6 +1,6 @@
 //! Email service using SMTP for transactional and bulk mail delivery.
 
-use crate::config::EmailConfig;
+use crate::config::{EmailConfig, ImapConfig};
 use crate::models::MailJobStore;
 use lettre::{
     message::{
@@ -197,7 +197,9 @@ fn find_earliest_url(input: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{auto_link_html, build_body_html, build_message, EmailAttachment};
+    use super::{
+        auto_link_html, build_body_html, build_message, build_message_with_bcc, EmailAttachment,
+    };
 
     #[test]
     fn body_html_escapes_greeting_name_and_keeps_message() {
@@ -387,6 +389,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn bulk_copy_lists_recipients_in_bcc() {
+        let bcc = [
+            "one@example.com".parse().unwrap(),
+            "two@example.com".parse().unwrap(),
+        ];
+        let msg = build_message_with_bcc(
+            "TSV BÜ Tennis App <no-reply@example.com>".parse().unwrap(),
+            "own@example.com".parse().unwrap(),
+            &bcc,
+            "Betreff",
+            "<p>Hallo</p>",
+            "Hallo",
+            &[],
+        )
+        .unwrap();
+
+        let raw = formatted_and_unfolded(&msg);
+        assert!(
+            raw.contains("Bcc:")
+                && raw.contains("one@example.com")
+                && raw.contains("two@example.com"),
+            "missing Bcc recipients:\n{raw}"
+        );
+    }
+
     #[serial_test::serial]
     #[test]
     fn helo_domain_defaults_to_smtp_host() {
@@ -415,6 +443,31 @@ mod tests {
         assert_eq!(cfg.helo_domain, "mail.example.org");
 
         std::env::remove_var("EMAIL_HELO_DOMAIN");
+    }
+
+    #[serial_test::serial]
+    #[test]
+    fn imap_sent_defaults_to_smtp_settings() {
+        std::env::set_var("EMAIL_PORT", "465");
+        std::env::set_var("EMAIL_HOST", "mail.example.org");
+        std::env::set_var("EMAIL_USER", "user");
+        std::env::set_var("EMAIL_PASSWORD", "secret");
+        std::env::set_var("EMAIL_FROM", "no-reply@example.org");
+        std::env::set_var("EMAIL_IMAP_SENT_FOLDER", "Sent");
+        std::env::remove_var("EMAIL_IMAP_HOST");
+        std::env::remove_var("EMAIL_IMAP_PORT");
+        std::env::remove_var("EMAIL_IMAP_USER");
+        std::env::remove_var("EMAIL_IMAP_PASSWORD");
+
+        let cfg = crate::config::EmailConfig::from_env().unwrap();
+        let imap = cfg.imap_sent.unwrap();
+        assert_eq!(imap.host, "mail.example.org");
+        assert_eq!(imap.port, 993);
+        assert_eq!(imap.user, "user");
+        assert_eq!(imap.password, "secret");
+        assert_eq!(imap.sent_folder, "Sent");
+
+        std::env::remove_var("EMAIL_IMAP_SENT_FOLDER");
     }
 }
 
@@ -492,6 +545,7 @@ pub struct EmailService {
     from_email: String,
     disable_send: bool,
     accept_invalid_certs: bool,
+    imap_sent: Option<ImapConfig>,
     frontend_url: String,
 }
 
@@ -519,6 +573,7 @@ impl EmailService {
             from_email: email_config.from_email,
             disable_send,
             accept_invalid_certs: email_config.accept_invalid_certs,
+            imap_sent: email_config.imap_sent,
             frontend_url,
         })
     }
@@ -607,6 +662,7 @@ impl EmailService {
         }
 
         let from_address = format!("TSV BÜ Tennis App <{}>", self.from_email);
+        let imap_sent = self.imap_sent.clone();
         // Share one copy of the attachment bytes across the concurrent tasks
         // instead of cloning them per recipient.
         let attachments = std::sync::Arc::new(
@@ -760,6 +816,67 @@ impl EmailService {
                     &mut all_failed_recipients,
                 );
                 write_job_progress(&job_store, &job_id, total_sent, total_failed).await;
+            }
+        }
+
+        if let Some(imap) = imap_sent {
+            if total_sent > 0 {
+                let copy_to = if imap.user.contains('@') {
+                    imap.user.clone()
+                } else {
+                    self.from_email.clone()
+                };
+                let failed: std::collections::HashSet<&str> =
+                    all_failed_recipients.iter().map(String::as_str).collect();
+                let bcc: Vec<Mailbox> = recipients
+                    .iter()
+                    .filter(|(email, _)| !failed.contains(email.as_str()))
+                    .filter_map(|(email, _)| email.parse().ok())
+                    .collect();
+                match copy_to.parse::<Mailbox>() {
+                    Ok(to_mailbox) => {
+                        let html = build_body_html(
+                            &safe_message,
+                            "alle",
+                            include_greeting,
+                            &signature_html,
+                        );
+                        let text =
+                            build_body_text(&message, "alle", include_greeting, &signature_text);
+                        match build_message_with_bcc(
+                            from_mailbox,
+                            to_mailbox,
+                            &bcc,
+                            &subject,
+                            &html,
+                            &text,
+                            attachments.as_slice(),
+                        ) {
+                            Ok(copy) => {
+                                let raw = copy.formatted();
+                                match tokio::time::timeout(
+                                    IMAP_APPEND_TIMEOUT,
+                                    append_to_sent(&imap, &raw),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(())) => {}
+                                    Ok(Err(err)) => warn!(
+                                        error = %err,
+                                        "Failed to save Rundmail copy to Sent folder"
+                                    ),
+                                    Err(_) => {
+                                        warn!("Timed out saving Rundmail copy to Sent folder")
+                                    }
+                                }
+                            }
+                            Err(_) => {
+                                warn!("Failed to build Rundmail copy for Sent folder")
+                            }
+                        }
+                    }
+                    Err(_) => warn!("Invalid Sent-copy recipient address"),
+                }
             }
         }
 
@@ -919,6 +1036,7 @@ Falls Sie diese Anfrage nicht gestellt haben, ignorieren Sie diese E-Mail bitte.
 /// connect, not a stalled response read, so without this a job could stay
 /// Running forever and keep the global bulk-send reservation.
 const SMTP_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const IMAP_APPEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Send one message, bounding the whole SMTP exchange (including a stalled
 /// response read). Returns a stable category instead of the raw error.
@@ -932,6 +1050,44 @@ async fn send_once(
         Ok(Err(error)) => Err(smtp_error_category(&error)),
         Err(_) => Err("smtp_timeout"),
     }
+}
+
+/// Append a copy of a successfully sent message to the configured IMAP Sent
+/// folder. Best-effort: a failure here must not mark the SMTP send as failed.
+async fn append_to_sent(config: &ImapConfig, raw: &[u8]) -> Result<(), String> {
+    let tcp = tokio::net::TcpStream::connect((config.host.as_str(), config.port))
+        .await
+        .map_err(|e| format!("imap connect: {e}"))?;
+    let tls = async_native_tls::TlsConnector::new();
+    let stream = tls
+        .connect(config.host.as_str(), tcp)
+        .await
+        .map_err(|e| format!("imap tls: {e}"))?;
+    append_to_sent_stream(stream, config, raw).await
+}
+
+async fn append_to_sent_stream<S>(stream: S, config: &ImapConfig, raw: &[u8]) -> Result<(), String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let mut client = async_imap::Client::new(stream);
+    let greeting = client
+        .read_response()
+        .await
+        .map_err(|e| format!("imap greeting: {e}"))?;
+    if greeting.is_none() {
+        return Err("imap greeting missing".to_string());
+    }
+    let mut session = client
+        .login(&config.user, &config.password)
+        .await
+        .map_err(|(e, _)| format!("imap login: {e}"))?;
+    session
+        .append(&config.sent_folder, Some(r"(\Seen)"), None, raw)
+        .await
+        .map_err(|e| format!("imap append: {e}"))?;
+    let _ = session.logout().await;
+    Ok(())
 }
 
 /// Build a lettre `Message` with optional attachments (shared by sync and async paths)
@@ -1041,6 +1197,26 @@ fn build_message(
     text_content: &str,
     attachments: &[EmailAttachment],
 ) -> Result<Message, anyhow::Error> {
+    build_message_with_bcc(
+        from,
+        to,
+        &[],
+        subject,
+        html_content,
+        text_content,
+        attachments,
+    )
+}
+
+fn build_message_with_bcc(
+    from: Mailbox,
+    to: Mailbox,
+    bcc: &[Mailbox],
+    subject: &str,
+    html_content: &str,
+    text_content: &str,
+    attachments: &[EmailAttachment],
+) -> Result<Message, anyhow::Error> {
     let body = MultiPart::alternative()
         .singlepart(
             SinglePart::builder()
@@ -1054,13 +1230,17 @@ fn build_message(
         );
 
     let reply_to = reply_to_mailbox()?;
+    let mut builder = Message::builder().from(from).to(to);
+    for bcc_mailbox in bcc {
+        builder = builder.bcc(bcc_mailbox.clone());
+    }
+    if !bcc.is_empty() {
+        builder = builder.keep_bcc();
+    }
+    let builder = builder.reply_to(reply_to).subject(subject);
+
     let mut message = if attachments.is_empty() {
-        Message::builder()
-            .from(from)
-            .to(to)
-            .reply_to(reply_to)
-            .subject(subject)
-            .multipart(body)?
+        builder.multipart(body)?
     } else {
         let mut mixed = MultiPart::mixed().multipart(body);
         for att in attachments {
@@ -1085,12 +1265,7 @@ fn build_message(
                 mixed = mixed.singlepart(attachment);
             }
         }
-        Message::builder()
-            .from(from)
-            .to(to)
-            .reply_to(reply_to)
-            .subject(subject)
-            .multipart(mixed)?
+        builder.multipart(mixed)?
     };
 
     // lettre has no typed List-Unsubscribe header, and its `Header` trait returns a
@@ -1154,5 +1329,73 @@ mod smtp_timeout_tests {
         let result = send_once(&transport, message(), Duration::from_millis(100)).await;
         assert_eq!(result.err(), Some("smtp_timeout"));
         server.abort();
+    }
+}
+
+#[cfg(test)]
+mod imap_append_tests {
+    use super::{append_to_sent_stream, ImapConfig};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    async fn mock_imap(stream: tokio::io::DuplexStream) {
+        let (reader, mut writer) = tokio::io::split(stream);
+        let mut reader = BufReader::new(reader);
+        writer
+            .write_all(b"* OK mock IMAP4rev1 ready\r\n")
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let tag = line.split_once(' ').unwrap().0;
+        writer
+            .write_all(format!("{tag} OK LOGIN completed\r\n").as_bytes())
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        let tag = line.split_once(' ').unwrap().0.to_string();
+        let open = line.rfind('{').unwrap();
+        let close = line.rfind('}').unwrap();
+        let len: usize = line[open + 1..close].parse().unwrap();
+        writer.write_all(b"+ OK\r\n").await.unwrap();
+        writer.flush().await.unwrap();
+        let mut literal = vec![0u8; len + 2];
+        reader.read_exact(&mut literal).await.unwrap();
+        assert!(literal.ends_with(b"\r\n"));
+        writer
+            .write_all(format!("{tag} OK APPEND completed\r\n").as_bytes())
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        let tag = line.split_once(' ').unwrap().0;
+        writer
+            .write_all(format!("{tag} OK LOGOUT completed\r\n").as_bytes())
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn appends_message_to_sent_folder() {
+        let config = ImapConfig {
+            host: "localhost".to_string(),
+            port: 993,
+            user: "user".to_string(),
+            password: "secret".to_string(),
+            sent_folder: "Sent".to_string(),
+        };
+        let (client, server) = tokio::io::duplex(4096);
+        let server = tokio::spawn(mock_imap(server));
+        let result =
+            append_to_sent_stream(client, &config, b"From: a@example.org\r\n\r\nHallo\r\n").await;
+        assert_eq!(result, Ok(()));
+        server.await.unwrap();
     }
 }
